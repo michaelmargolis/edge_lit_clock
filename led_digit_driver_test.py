@@ -8,6 +8,7 @@ from ambient_light_sensor import AmbientLightSensor
 from clock_network import ClockNetwork
 from time_utils import TimeUtils
 from system_status import SystemStatus
+from web_control import WebControlServer
 from encode_time import MINUTES_UNITS, MINUTES_TENS, HOURS_UNITS, HOURS_TENS
 
 
@@ -15,6 +16,7 @@ POT_PIN = 1
 INDICATOR_PIN = 4
 
 NETWORK_MS = 20
+WEB_MS = 50
 WIFI_RETRY_MS = 30000
 NTP_TASK_MS = 5000
 BRIGHTNESS_MS = 100
@@ -70,7 +72,7 @@ def help_text():
     return "\r\n".join(lines)
 
 
-def process_tcp_command(line, net, driver):
+def process_tcp_command(line, net, driver, restore_display):
     global show_lux
 
     line = line.strip()
@@ -98,7 +100,7 @@ def process_tcp_command(line, net, driver):
         net.send("Starting digit cycle")
         cycle_test(driver)
         net.send("Digit cycle complete")
-        display_task()
+        restore_display()
     else:
         try:
             if driver.display_time(line):
@@ -162,6 +164,16 @@ def main():
         register_reporter=status.register_reporter,
     )
 
+    web = WebControlServer(
+        port=80,
+        get_lux=ambient_sensor.get_lux,
+        get_current_percent=ambient_sensor.get_current_percent,
+        get_smoothed_percent=ambient_sensor.get_smoothed_percent,
+        get_pot_percent=lambda: pot_percent,
+        get_brightness_percent=lambda: driver.brightness_percent,
+        register_reporter=status.register_reporter,
+    )
+
     driver.set_brightness(50)
     driver.set_status("not connected")
     driver.display_time("0:00")
@@ -170,6 +182,7 @@ def main():
     if net.wlan.isconnected():
         driver.set_status("not synced")
         net.start_server()
+        web.start_server()
 
     update_indicator_status(driver, net, time_util, sched)
 
@@ -180,6 +193,8 @@ def main():
     print("Or type 'status' for the status report")
     print("type 'error' for the error report")
     print("type 'help' for more help")
+    print("Web control:")
+    print("  http://{}/".format(net.ip_address()))
 
     def wifi_task():
         if not net.wlan.isconnected():
@@ -188,6 +203,9 @@ def main():
         if net.wlan.isconnected() and net.server_socket is None:
             net.start_server()
 
+        if net.wlan.isconnected() and web.server_socket is None:
+            web.start_server()
+
     def ntp_task():
         if net.wlan.isconnected():
             time_util.resync_time()
@@ -195,14 +213,21 @@ def main():
     def network_task():
         net.update()
         while net.has_line():
-            process_tcp_command(net.get_line(), net, driver)
+            process_tcp_command(net.get_line(), net, driver, clock_task)
+
+    def web_task():
+        web.update()
 
     def brightness_task():
         global pot_percent
         adc = pot.read_u16()
         pot_scale = adc / 65535
         pot_percent = pot_scale * 100
-        brightness = ambient_sensor.update() * pot_scale
+
+        ambient_percent = ambient_sensor.update()
+        source_percent = web.source_percent(ambient_percent)
+        brightness = source_percent * pot_scale
+
         driver.set_brightness(brightness)
 
     def clock_task():
@@ -248,6 +273,7 @@ def main():
             driver.indicator_off()
 
     sched.add_periodic(NETWORK_MS, network_task)
+    sched.add_periodic(WEB_MS, web_task)
     sched.add_periodic(WIFI_RETRY_MS, wifi_task)
     sched.add_periodic(NTP_TASK_MS, ntp_task)
     sched.add_periodic(BRIGHTNESS_MS, brightness_task)
