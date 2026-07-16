@@ -13,7 +13,7 @@ if USE_PIXEL:
 class LedDigitsDriver:
     STATUS_COLORS = {
         "not connected": (255, 0, 0),  # red
-        "not synced": (255, 127, 0),   # orange
+        "not synced": (255, 64, 0),   # orange
         "synced": (0, 0, 255),         # blue 
     }
 
