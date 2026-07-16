@@ -16,7 +16,6 @@ POT_PIN = 1
 INDICATOR_PIN = 4
 
 NETWORK_MS = 20
-WEB_MS = 50
 WIFI_RETRY_MS = 30000
 NTP_TASK_MS = 5000
 BRIGHTNESS_MS = 100
@@ -48,6 +47,7 @@ def make_driver():
 def update_indicator_status(driver, net, time_util, sched):
     if sched.is_fatal():
         return
+
     if not net.wlan.isconnected():
         driver.set_status("not connected")
     elif time_util.is_time_stale():
@@ -59,20 +59,20 @@ def update_indicator_status(driver, net, time_util, sched):
 def help_text():
     lines = [
         "Commands:",
-        "  status       show status report",
-        "  error        show error report",
-        "  errors       show error report",
-        "  help         show this help",
-        "  lux          toggle lux messages",
-        "  lux on       enable lux messages",
-        "  lux off      disable lux messages",
-        "  cycle        run digit cycle test",
-        "  HH:MM        display a test time, e.g. 12:31",
+        " status show status report",
+        " error show error report",
+        " errors show error report",
+        " help show this help",
+        " lux toggle lux messages",
+        " lux on enable lux messages",
+        " lux off disable lux messages",
+        " cycle run digit cycle test",
+        " HH:MM display a test time, e.g. 12:31",
     ]
     return "\r\n".join(lines)
 
 
-def process_tcp_command(line, net, driver, restore_display):
+def process_tcp_command(line, net, driver):
     global show_lux
 
     line = line.strip()
@@ -100,7 +100,6 @@ def process_tcp_command(line, net, driver, restore_display):
         net.send("Starting digit cycle")
         cycle_test(driver)
         net.send("Digit cycle complete")
-        restore_display()
     else:
         try:
             if driver.display_time(line):
@@ -115,8 +114,8 @@ def process_tcp_command(line, net, driver, restore_display):
 
 def app_status_lines():
     return [
-        "  Pot percent: {:.1f}".format(pot_percent),
-        "  Lux messages: {}".format(show_lux),
+        " Pot percent: {:.1f}".format(pot_percent),
+        " Lux messages: {}".format(show_lux),
     ]
 
 
@@ -139,7 +138,6 @@ def cycle_test(driver):
 
         driver.write_leds(tuple(leds))
         sleep_ms(CYCLE_ON_MS)
-
         driver.clear()
         sleep_ms(CYCLE_OFF_MS)
 
@@ -154,23 +152,22 @@ def main():
 
     driver = make_driver()
     net = ClockNetwork(port=2323, register_reporter=status.register_reporter)
-    ambient_sensor = AmbientLightSensor(
-        register_reporter=status.register_reporter
-    )
-    time_util = TimeUtils(register_reporter=status.register_reporter)
-
-    sched = SimpleScheduler(
-        max_exceptions=5,
-        register_reporter=status.register_reporter,
-    )
-
+    ambient_sensor = AmbientLightSensor(register_reporter=status.register_reporter)
     web = WebControlServer(
-        port=80,
         get_lux=ambient_sensor.get_lux,
         get_current_percent=ambient_sensor.get_current_percent,
         get_smoothed_percent=ambient_sensor.get_smoothed_percent,
         get_pot_percent=lambda: pot_percent,
         get_brightness_percent=lambda: driver.brightness_percent,
+        get_lower_lux=ambient_sensor.get_lower_lux,
+        get_upper_lux=ambient_sensor.get_upper_lux,
+        set_lux_range=ambient_sensor.set_lux_range,
+        save_brightness_config=ambient_sensor.save_config,
+        register_reporter=status.register_reporter,
+    )
+    time_util = TimeUtils(register_reporter=status.register_reporter)
+    sched = SimpleScheduler(
+        max_exceptions=5,
         register_reporter=status.register_reporter,
     )
 
@@ -188,23 +185,23 @@ def main():
 
     print("Connect using:")
     print("  nc {} 2323".format(net.ip_address()))
+    print("Web UI:")
+    print("  http://{}/".format(net.ip_address()))
     print("Then type lines such as:")
     print("  12:31")
     print("Or type 'status' for the status report")
     print("type 'error' for the error report")
     print("type 'help' for more help")
-    print("Web control:")
-    print("  http://{}/".format(net.ip_address()))
 
     def wifi_task():
         if not net.wlan.isconnected():
             net.ensure_wifi(timeout_s=5)
 
-        if net.wlan.isconnected() and net.server_socket is None:
-            net.start_server()
-
-        if net.wlan.isconnected() and web.server_socket is None:
-            web.start_server()
+        if net.wlan.isconnected():
+            if net.server_socket is None:
+                net.start_server()
+            if web.server_socket is None:
+                web.start_server()
 
     def ntp_task():
         if net.wlan.isconnected():
@@ -212,22 +209,20 @@ def main():
 
     def network_task():
         net.update()
-        while net.has_line():
-            process_tcp_command(net.get_line(), net, driver, clock_task)
-
-    def web_task():
         web.update()
+
+        while net.has_line():
+            process_tcp_command(net.get_line(), net, driver)
 
     def brightness_task():
         global pot_percent
+
         adc = pot.read_u16()
         pot_scale = adc / 65535
         pot_percent = pot_scale * 100
 
         ambient_percent = ambient_sensor.update()
-        source_percent = web.source_percent(ambient_percent)
-        brightness = source_percent * pot_scale
-
+        brightness = web.source_percent(ambient_percent) * pot_scale
         driver.set_brightness(brightness)
 
     def clock_task():
@@ -240,8 +235,8 @@ def main():
             utc_offset_hours=UTC_OFFSET_HOURS,
             dst_region=DST_REGION,
         ).split(".")
-
         display_time = snapshot[0]
+
         if display_time != driver.displayed_time:
             print("updating clock with:", display_time)
             driver.display_time(display_time)
@@ -263,8 +258,10 @@ def main():
 
     def fatal_flash_task():
         global fatal_led_on
+
         if not sched.is_fatal():
             return
+
         fatal_led_on = not fatal_led_on
         if fatal_led_on:
             driver.set_indicator_color((255, 0, 0))
@@ -273,7 +270,6 @@ def main():
             driver.indicator_off()
 
     sched.add_periodic(NETWORK_MS, network_task)
-    sched.add_periodic(WEB_MS, web_task)
     sched.add_periodic(WIFI_RETRY_MS, wifi_task)
     sched.add_periodic(NTP_TASK_MS, ntp_task)
     sched.add_periodic(BRIGHTNESS_MS, brightness_task)
