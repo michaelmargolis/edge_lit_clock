@@ -1,6 +1,6 @@
 # time_utils.py
 
-import ntptime
+import ntptime_debug as ntptime
 import time
 
 
@@ -9,9 +9,11 @@ class TimeUtils:
     STALE_SYNC_AGE_S = 6 * 3600
     STALE_RETRY_INTERVAL_S = 300
     INITIAL_SYNC_RETRY_INTERVAL_S = 30
-    LOCAL_NTP_HOST = "192.168.50.1" 
-    REMOTE_NTP_HOSE = "pool.ntp.org"
-    NTP_HOST = LOCAL_NTP_HOST
+    NTP_ATTEMPTS = 2
+
+    LOCAL_NTP_HOST = "192.168.50.1"
+    REMOTE_NTP_HOST = "pool.ntp.org"
+    NTP_HOST = REMOTE_NTP_HOST
 
     def __init__(self, register_reporter=None):
         self.next_sync_time = None
@@ -20,7 +22,6 @@ class TimeUtils:
         self.initial_sync_done = False
         self.dst_region = None
         self.dst_active = False
-
         self.failures = 0
         self.last_error = ""
         self.last_error_time = None
@@ -35,19 +36,35 @@ class TimeUtils:
         self.last_error_time = int(time.time())
 
     def sync_time(self):
-        try:
-            ntptime.host = self.NTP_HOST
-            ntptime.settime()
+        last_error = None
 
-            now = time.time()
-            self.last_successful_sync_time = now
-            self.sync_stale = False
-            self.initial_sync_done = True
-            return True
+        for attempt in range(1, self.NTP_ATTEMPTS + 1):
+            try:
+                if self.NTP_ATTEMPTS > 1:
+                    print("NTP sync attempt {}/{}".format(
+                        attempt, self.NTP_ATTEMPTS
+                    ))
 
-        except Exception as e:
-            self._record_error("NTP sync failed: {}".format(e))
-            return False
+                ntptime.host = self.NTP_HOST
+                ntptime.settime()
+                now = time.time()
+                self.last_successful_sync_time = now
+                self.sync_stale = False
+                self.initial_sync_done = True
+
+                if attempt > 1:
+                    print("NTP sync succeeded on attempt {}".format(attempt))
+
+                return True
+
+            except Exception as e:
+                last_error = e
+                print("NTP sync attempt {} failed: {}".format(attempt, e))
+
+        self._record_error("NTP sync failed after {} attempts: {}".format(
+            self.NTP_ATTEMPTS, last_error
+        ))
+        return False
 
     def resync_time(self):
         try:
@@ -72,6 +89,7 @@ class TimeUtils:
             if now >= self.next_sync_time:
                 self.sync_time()
                 now = time.time()
+
                 if self.sync_stale:
                     self.next_sync_time = now + self.STALE_RETRY_INTERVAL_S
                 else:
@@ -141,6 +159,7 @@ class TimeUtils:
     def _uk_eu_dst_bounds(self, year):
         march_day = self._last_sunday_day(year, 3)
         oct_day = self._last_sunday_day(year, 10)
+
         start = time.mktime((year, 3, march_day, 1, 0, 0, 0, 0))
         end = time.mktime((year, 10, oct_day, 1, 0, 0, 0, 0))
         return start, end
@@ -148,6 +167,7 @@ class TimeUtils:
     def is_uk_eu_dst(self, utc_ts=None):
         if utc_ts is None:
             utc_ts = time.time()
+
         year = time.gmtime(utc_ts)[0]
         start, end = self._uk_eu_dst_bounds(year)
         return start <= utc_ts < end
@@ -155,10 +175,13 @@ class TimeUtils:
     def get_dst_offset_hours(self, utc_ts=None, dst_region=None):
         if dst_region is None:
             return 0
+
         if dst_region not in ("UK", "EU"):
             raise ValueError("Unsupported DST region: {}".format(dst_region))
+
         if self.is_uk_eu_dst(utc_ts):
             return 1
+
         return 0
 
     def _fmt_age(self, value):
@@ -168,22 +191,22 @@ class TimeUtils:
 
     def status_lines(self):
         return [
-            "  Initial sync done: {}".format(self.initial_sync_done),
-            "  Synced: {}".format(self.last_successful_sync_time is not None),
-            "  Stale: {}".format(self.is_time_stale()),
-            "  Last sync age: {}".format(
+            " Initial sync done: {}".format(self.initial_sync_done),
+            " Synced: {}".format(self.last_successful_sync_time is not None),
+            " Stale: {}".format(self.is_time_stale()),
+            " Last sync age: {}".format(
                 self._fmt_age(self.seconds_since_last_sync())
             ),
-            "  Next sync in: {}".format(
+            " Next sync in: {}".format(
                 self._fmt_age(self.seconds_until_next_sync())
             ),
-            "  DST active: {}".format(self.dst_active),
-            "  DST region: {}".format(self.dst_region),
+            " DST active: {}".format(self.dst_active),
+            " DST region: {}".format(self.dst_region),
         ]
 
     def error_lines(self):
         return [
-            "  Failures: {}".format(self.failures),
-            "  Last: {}".format(self.last_error),
-            "  Last time: @ts:{}".format(self.last_error_time),
+            " Failures: {}".format(self.failures),
+            " Last: {}".format(self.last_error),
+            " Last time: @ts:{}".format(self.last_error_time),
         ]
