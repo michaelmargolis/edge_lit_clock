@@ -6,6 +6,8 @@ from led_digits_driver import LedDigitsDriver
 from encode_time import encode_time
 from ambient_light_sensor import AmbientLightSensor
 from clock_network import ClockNetwork
+from wifi_config import WifiConfig
+from wifi_setup import WifiSetupPortal
 from time_utils import TimeUtils
 from system_status import SystemStatus
 from web_control import WebControlServer
@@ -151,7 +153,21 @@ def main():
     pot.atten(ADC.ATTN_11DB)
 
     driver = make_driver()
-    net = ClockNetwork(port=2323, register_reporter=status.register_reporter)
+    driver.set_brightness(50)
+    driver.set_status("not connected")
+    driver.display_time("0:00")
+
+    wifi_config = WifiConfig()
+    if not wifi_config.load():
+        print(wifi_config.last_error)
+        WifiSetupPortal(wifi_config).run()
+
+    net = ClockNetwork(
+        ssid=wifi_config.ssid,
+        password=wifi_config.password,
+        port=2323,
+        register_reporter=status.register_reporter,
+    )
     ambient_sensor = AmbientLightSensor(register_reporter=status.register_reporter)
     web = WebControlServer(
         get_lux=ambient_sensor.get_lux,
@@ -175,11 +191,9 @@ def main():
     driver.set_status("not connected")
     driver.display_time("0:00")
 
-    net.connect_wifi()
-    if net.wlan.isconnected():
-        driver.set_status("not synced")
-        net.start_server()
-        web.start_server()
+    driver.set_status("not synced")
+    net.start_server()
+    web.start_server()
 
     update_indicator_status(driver, net, time_util, sched)
 

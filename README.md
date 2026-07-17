@@ -1,70 +1,163 @@
 # Edge Lit Clock
 
-MicroPython firmware for an ESP32-S3 edge-lit clock.
+MicroPython firmware for a Wi-Fi-connected, ambient-light-controlled edge-lit clock based on the Seeed XIAO ESP32S3.
 
-This project uses a Seeed XIAO ESP32S3, two chained STP16CP05 LED drivers, an ambient light sensor, Wi-Fi/NTP time synchronisation, and a simple TCP debug interface.
+This document is the developer and maintainer reference. End-user setup and operation are described in [user-guide.md](user-guide.md).
 
-The current application entry point is `led_digit_driver_test.py`.
+## System overview
 
-## Features
+The clock uses stacked, edge-lit acrylic digit panels. Two daisy-chained STP16CP05 constant-current sink drivers provide 32 independently selectable LED outputs. The firmware selects one panel for each displayed digit, controls overall brightness through PWM on the drivers' active-low output-enable input, obtains time from NTP, and adjusts brightness from a VEML7700 ambient-light sensor and a local potentiometer.
 
-- Drives 32 outputs using two daisy-chained STP16CP05 LED drivers.
-- Displays four clock digits using edge-lit acrylic digits.
-- Keeps the RTC in UTC and displays local time using a UTC offset and optional UK/EU DST correction.
-- Synchronises time using NTP.
-- Automatically adjusts display brightness from ambient light.
-- Scales brightness using a potentiometer.
-- Supports either a WS2812/SK6812 status pixel or a discrete indicator LED.
-- Provides a TCP line-based debug interface.
-- Uses a small cooperative scheduler based on `uheapq`.
-- Provides modular status and error reports.
-- Includes a digit cycle test command for checking LED output mapping.
+The application entry point is:
 
-## Hardware Overview
-
-Main hardware:
-
-- Seeed XIAO ESP32S3
-- 2 x STP16CP05 LED driver ICs
-- VEML7700 ambient light sensor
-- Potentiometer on ADC input
-- Optional WS2812/SK6812 status pixel or discrete indicator LED
-
-Current pin assignments used by `led_digit_driver_test.py`:
-
-```python
-POT_PIN = 1
-INDICATOR_PIN = 4
-
-sck_pin = 7
-mosi_pin = 9
-le_pin = 44
-stp_oe_pin = 43
+```text
+edge_lit_clock.py
 ```
 
-The first STP16CP05 receives SPI data from the XIAO MOSI pin. The SDO of the first driver feeds the SDI of the second driver. Both drivers share clock, latch enable, and output enable signals.
+## Principal hardware
 
-## File Overview
+- Seeed XIAO ESP32S3 running MicroPython
+- Two daisy-chained STP16CP05 LED drivers
+- VEML7700 ambient-light sensor on I2C
+- Potentiometer connected to an ADC input
+- Optional WS2812/SK6812 status pixel or discrete status LED
+- Four groups of edge-lit acrylic digit panels
 
-| File | Purpose |
-| --- | --- |
-| `led_digit_driver_test.py` | Current main application and test harness |
-| `led_digits_driver.py` | STP16CP05 LED driver and indicator control |
-| `encode_time.py` | Maps time strings to LED output indices |
-| `ambient_light_sensor.py` | Reads and smooths VEML7700 ambient light values |
-| `clock_network.py` | Wi-Fi connection and TCP line server |
-| `time_utils.py` | NTP sync, UTC RTC handling, local time formatting, UK/EU DST |
-| `simple_scheduler.py` | Small cooperative scheduler |
-| `system_status.py` | Assembles status and error reports from registered modules |
-| `pixel.py` | Minimal WS2812/SK6812 helper class |
-| `boot.py` | Boot/startup file |
-| `main_.py` | Older or alternate main file retained in the repo |
+Current application pin assignments:
 
-## Time Encoding
+| Function | GPIO |
+|---|---:|
+| Potentiometer ADC | 1 |
+| Status indicator | 4 |
+| STP16CP05 clock | 7 |
+| STP16CP05 data/MOSI | 9 |
+| STP16CP05 latch enable | 44 |
+| STP16CP05 active-low output enable | 43 |
 
-The clock display is controlled by LED output indices.
+The first STP16CP05 receives serial data from the ESP32. Its serial output feeds the input of the second device. Clock, latch and output-enable signals are shared.
 
-The current mapping constants are:
+## Software architecture
+
+The code deliberately uses small synchronous modules and a cooperative scheduler rather than a full `uasyncio` application.
+
+| File | Responsibility |
+|---|---|
+| `edge_lit_clock.py` | Main application, object construction, startup flow, scheduled tasks and TCP command dispatch |
+| `led_digits_driver.py` | STP16CP05 serial output, latching, PWM brightness, digit display and status-indicator control |
+| `encode_time.py` | Converts a time string into the LED output indices needed for the four digit groups |
+| `ambient_light_sensor.py` | Reads the VEML7700, maps lux to perceived brightness, smooths changes and loads/saves brightness calibration |
+| `clock_network.py` | Station-mode Wi-Fi connection, reconnection and the non-blocking TCP line server on port 2323 |
+| `wifi_config.py` | Loads and atomically saves `wifi.txt`; manages the one-shot setup request used across a hard reset |
+| `wifi_setup.py` | Open setup access point and blocking HTTP provisioning portal |
+| `web_control.py` | Normal-operation HTTP server for brightness/status control and ambient calibration |
+| `time_utils.py` | NTP synchronisation, UTC RTC handling, local-time formatting, stale-sync policy and UK/EU DST |
+| `ntptime_debug.py` | Instrumented NTP request implementation used for diagnosis and retries |
+| `simple_scheduler.py` | Heap-based cooperative scheduler, periodic callbacks and exception tracking |
+| `system_status.py` | Aggregates module-owned status and error reports |
+| `pixel.py` | Minimal WS2812/SK6812 helper |
+| `boot.py` | MicroPython boot-time entry support |
+| `main_.py` | Older or alternate application file retained for reference; not the authoritative entry point |
+
+## Startup and Wi-Fi provisioning
+
+The authoritative startup path is implemented in `edge_lit_clock.py`.
+
+```text
+Power-on or hard reset
+  |
+  +-- initialise display and status indicator
+  |
+  +-- consume wifi_setup.req if present
+  |     |
+  |     +-- present -> start setup AP and provisioning portal
+  |
+  +-- load wifi.txt
+  |     |
+  |     +-- invalid/missing -> write wifi_setup.req -> machine.reset()
+  |
+  +-- attempt station connection using saved credentials
+        |
+        +-- success -> start clock services
+        |
+        +-- failure -> write wifi_setup.req with failed SSID
+                       -> machine.reset()
+                       -> setup AP and provisioning portal
+```
+
+The hard reset is intentional. A MicroPython soft reset can leave the ESP32 Wi-Fi subsystem in a state where the access point is visible but the HTTP server does not respond. Recording a one-shot setup request and then calling `machine.reset()` ensures provisioning starts with a clean radio/network state.
+
+### Setup access point
+
+The provisioning AP is open and uses the name:
+
+```text
+edge-lit-clock-XXXX
+```
+
+`XXXX` is derived from the final two bytes of the station-interface MAC address.
+
+The portal listens on port 80, normally at:
+
+```text
+http://192.168.4.1/
+```
+
+Submitting the form:
+
+1. reveals `Attempting to connect to "<SSID>"...`;
+2. disables the form to avoid duplicate submissions;
+3. saves credentials to `wifi.txt`;
+4. sends an HTTP response;
+5. waits briefly so the browser can render it;
+6. performs a hard reset.
+
+If the saved network cannot be reached, the next setup page identifies the failed SSID and asks the user to check the password or enter another network.
+
+## Persistent configuration
+
+### `wifi.txt`
+
+Generated by the provisioning portal. Format:
+
+```text
+ssid=YourNetworkName
+password=YourNetworkPassword
+```
+
+The save operation uses a temporary file and rename so a partial write is less likely to corrupt the active configuration.
+
+Do not commit a real `wifi.txt` file to source control.
+
+### `wifi_setup.req`
+
+A temporary, one-shot marker used to request AP setup after a hard reset. It may contain the failed SSID. It is removed when consumed at the next boot.
+
+### `brightness_config.txt`
+
+Stores the ambient-light calibration used by `AmbientLightSensor`, including the lower and upper lux thresholds. It is written only when the user explicitly saves calibration from the normal web page.
+
+## Timekeeping
+
+`TimeUtils` keeps the ESP32 RTC in UTC. Displayed local time is derived from:
+
+```text
+UTC + configured UTC offset + optional DST offset
+```
+
+Current main-application defaults are:
+
+```python
+UTC_OFFSET_HOURS = 0
+DST_REGION = "UK"
+```
+
+UK/EU daylight-saving rules are supported. The NTP code performs two attempts per synchronisation cycle because an occasional pool server may resolve and accept a UDP request without returning a response before timeout.
+
+The application tracks whether the RTC has ever been valid and whether the last successful NTP synchronisation has become stale. Failure of an individual NTP attempt does not stop the clock if valid RTC time remains available.
+
+## Digit mapping
+
+The output-index bases are defined in `encode_time.py`:
 
 ```python
 MINUTES_UNITS = 0
@@ -73,7 +166,7 @@ HOURS_UNITS   = 20
 HOURS_TENS    = 29
 ```
 
-Examples:
+The tens-of-hours group only needs digit 1 or 2. Examples:
 
 ```python
 encode_time("20:00")  # (31, 20, 10, 0)
@@ -81,183 +174,142 @@ encode_time("10:00")  # (30, 20, 10, 0)
 encode_time("0:00")   # (20, 10, 0)
 ```
 
-The tens-of-hours position only supports digits 1 and 2.
+## Brightness pipeline
 
-## Brightness Control
-
-Brightness is controlled by two inputs:
-
-1. Ambient light sensor output, scaled to 0..100%.
-2. Potentiometer value, used as a multiplier.
-
-The application updates brightness periodically:
-
-```python
-brightness = ambient_sensor.update() * pot_scale
-driver.set_brightness(brightness)
-```
-
-The STP16CP05 `!OE` signal is PWM controlled. If a status pixel is used, its brightness follows the display brightness.
-
-## Status Indicator
-
-The driver supports these status strings:
-
-| Status | Meaning |
-| --- | --- |
-| `not connected` | Wi-Fi is not connected |
-| `not synced` | Wi-Fi is connected but time is not synchronised or is stale |
-| `synced` | Normal operation |
-| `scheduler fatal` | Repeated scheduler task exceptions |
-
-With a WS2812/SK6812 indicator, the status is shown as colour. With a discrete LED, colour is ignored.
-
-## TCP Debug Interface
-
-The firmware starts a TCP line server on port `2323`.
-
-After boot, the program prints a connection hint similar to:
+Brightness is updated every 100 ms by the main application.
 
 ```text
-Connect using:
-  nc <ip-address> 2323
+VEML7700 lux
+  -> lux-range mapping
+  -> perceived/current percent
+  -> slew-limited smoothed percent
+  -> automatic or web-selected source percent
+  -> multiply by potentiometer fraction
+  -> PWM duty on STP16CP05 !OE
 ```
 
-Example connection:
+Conceptually:
 
-```bash
-nc 192.168.1.160 2323
+```python
+brightness_percent = source_percent * (pot_adc / 65535)
 ```
 
-Commands are newline terminated.
+The potentiometer therefore acts as a maximum-brightness scale. At zero, the display remains off regardless of the automatic or manual web setting. If a status pixel is fitted, its intensity follows the display brightness.
 
-### Commands
+The normal web UI can:
+
+- select automatic or manual brightness;
+- set brightness to OFF or MAX;
+- display current status values;
+- adjust lower and upper ambient-lux thresholds;
+- save the ambient calibration to flash.
+
+## Scheduler and task model
+
+`SimpleScheduler` is a small cooperative scheduler based on `uheapq`. The main loop repeatedly runs due callbacks and sleeps briefly.
+
+Current periodic tasks are:
+
+| Task | Period |
+|---|---:|
+| TCP and HTTP polling | 20 ms |
+| Wi-Fi retry/service restoration | 30 s |
+| NTP resynchronisation check | 5 s |
+| Ambient and brightness update | 100 ms |
+| Clock display update | 1 s |
+| Status update | 1 s |
+| Optional lux report | 1 s |
+| Fatal-status indicator flash | 500 ms |
+
+Tasks must return promptly. Long blocking operations, such as the digit-cycle test and the provisioning portal, are intentionally used only for explicit test/setup modes.
+
+The scheduler records total and consecutive callback exceptions. Repeated failures enter a fatal state; the current behaviour flashes the status indicator red rather than automatically rebooting.
+
+## Status and error reporting
+
+Modules own their state, counters and latest error details. They register callbacks with `SystemStatus`, which only assembles the reports.
+
+Status-indicator meanings:
+
+| State | Meaning |
+|---|---|
+| `not connected` | Station Wi-Fi is not connected |
+| `not synced` | Wi-Fi is connected but time is invalid or stale |
+| `synced` | Normal operation |
+| `scheduler fatal` | Repeated scheduled-task exceptions |
+
+A colour status pixel can distinguish these states by colour. A discrete LED ignores colour information.
+
+## TCP diagnostic interface
+
+The line-based TCP server listens on port `2323`. Commands must end with a newline.
+
+Example:
+
+```text
+nc <clock-ip-address> 2323
+```
+
+Commands:
 
 | Command | Action |
-| --- | --- |
-| `status` | Show status report |
-| `error` | Show error report |
-| `errors` | Show error report |
-| `help` | Show command list |
-| `lux` | Toggle periodic lux reporting |
-| `lux on` | Enable periodic lux reporting |
-| `lux off` | Disable periodic lux reporting |
-| `cycle` | Run one digit cycle test |
-| `HH:MM` | Display a test time, for example `12:31` |
+|---|---|
+| `status` | Return the assembled status report |
+| `error` or `errors` | Return the assembled error report |
+| `help` | Show command help |
+| `lux` | Toggle periodic lux messages |
+| `lux on` | Enable periodic lux messages |
+| `lux off` | Disable periodic lux messages |
+| `cycle` | Run the blocking digit-output cycle test |
+| `HH:MM` | Temporarily display a supplied test time, such as `12:31` |
 
-## Digit Cycle Test
+The `cycle` command sequentially lights corresponding digit values across the available groups. Minutes tens are tested only for 0-5; hours tens only for 1 and 2.
 
-Sending:
+## Normal HTTP server
 
-```text
-cycle
-```
+After station Wi-Fi connects, `WebControlServer` starts on port 80 at the clock's station IP address. It is non-blocking and is polled by the scheduler alongside the TCP server.
 
-runs a one-shot test pattern that cycles through digit values.
+The normal web server and the provisioning portal are separate components:
 
-For each digit value, the test lights equivalent outputs across the available digit groups:
+- `web_control.py` is used during normal clock operation.
+- `wifi_setup.py` takes over in setup mode and does not run the normal clock scheduler.
 
-- minutes units
-- minutes tens, for 0..5
-- hours units
-- hours tens, only for 1 and 2
+## Deployment
 
-The test is blocking and intended for quick LED/display verification. After the cycle completes, the clock display resumes.
+1. Install a suitable ESP32S3 MicroPython build on the XIAO ESP32S3.
+2. Copy the current project `.py` files to the board filesystem.
+3. Ensure the intended startup file invokes `edge_lit_clock`, or rename/adapt it to `main.py` for autonomous operation.
+4. Do not pre-create `wifi.txt` unless manually provisioning credentials.
+5. Power-cycle the board and follow `user-guide.md` for initial Wi-Fi setup.
 
-## Scheduler
+## Maintainer rules
 
-The project uses `SimpleScheduler`, a small cooperative scheduler based on `uheapq`.
+- Treat the repository's current Python code as the implementation ground truth.
+- Keep this README synchronised with changes to startup, configuration, task periods, commands and module responsibilities.
+- Keep user-facing procedures in `user-guide.md`; avoid exposing internal implementation detail there unless needed for troubleshooting.
+- Preserve the hard-reset boundary before provisioning unless testing proves that ESP32/MicroPython Wi-Fi behaviour has changed.
+- Avoid frequent flash writes. Runtime diagnostics should remain in RAM unless a deliberate persistent log is added.
+- Keep scheduled callbacks short and resilient; a task exception must not prevent other tasks from running.
+- Use `wifi_config.py` for credential persistence rather than reintroducing `secrets.py`.
+- When distributing incremental updates, include only changed files in the update archive.
 
-The main test harness schedules tasks for:
+## Verification checklist
 
-- TCP network polling
-- Wi-Fi retry
-- brightness update
-- clock display update
-- status update
-- optional lux reporting
-- fatal indicator flashing
+Before installing a release:
 
-The scheduler tracks both total and consecutive task exceptions. Repeated task exceptions set a fatal state. During current debug builds, this flashes the indicator red rather than rebooting.
-
-## Status and Error Reporting
-
-Modules self-register status and error report callbacks with `SystemStatus`.
-
-`SystemStatus` only assembles reports. Each module owns its own state, failure counters, and last-error information.
-
-Timestamps are emitted by modules using an `@ts:` marker and formatted centrally by `SystemStatus`.
-
-## Timekeeping
-
-`TimeUtils` keeps the RTC in UTC.
-
-Displayed time is calculated from:
-
-```text
-UTC + UTC_OFFSET_HOURS + DST offset
-```
-
-Current defaults in the test harness:
-
-```python
-UTC_OFFSET_HOURS = 0
-DST_REGION = "UK"
-```
-
-UK/EU DST rules are supported.
-
-## Wi-Fi Credentials
-
-Wi-Fi credentials are expected in `secrets.py`:
-
-```python
-SSID = "your_wifi_name"
-PASSWORD = "your_wifi_password"
-```
-
-Do not commit real Wi-Fi credentials to the repository.
-
-## Running
-
-Copy the project files to the MicroPython filesystem on the XIAO ESP32S3.
-
-For current testing, run:
-
-```python
-led_digit_driver_test.py
-```
-
-For final use, this file may be renamed or replaced by `main.py`.
-
-## Development Notes
-
-The code favours clarity and maintainability over abstraction.
-
-Current design choices:
-
-- No full `uasyncio` dependency.
-- Simple cooperative scheduler.
-- RAM/status based diagnostics.
-- Flash logging avoided except for future fatal-error capture.
-- TCP debug interface used for testing and setup.
-- Module-owned status and error counters.
-
-## Suggested Test Checklist
-
-Before final installation:
-
-1. Boot the clock and verify the display lights.
-2. Confirm Wi-Fi connects and TCP accepts commands.
-3. Send `status`, `error`, and `help`.
-4. Send test times such as `0:00`, `10:00`, `12:31`, and `20:00`.
-5. Send `cycle` and verify digit outputs.
-6. Cover and illuminate the ambient sensor and verify brightness changes smoothly.
-7. Disconnect the ambient sensor and confirm error reporting.
-8. Disable and re-enable Wi-Fi and confirm reconnect behaviour.
-9. Test NTP failure and recovery.
-10. Run an extended soak test.
+1. Boot without `wifi.txt`; verify a hard reset occurs and the open setup AP appears.
+2. Connect to the AP and open `http://192.168.4.1/`.
+3. Submit credentials; verify the progress message appears and the clock hard-resets.
+4. Verify connection to the saved network and normal web-page availability.
+5. Test failure with an incorrect password; verify the failed SSID appears on the setup page.
+6. Confirm NTP synchronisation and correct UK DST behaviour around transition dates.
+7. Test `status`, `errors`, `help`, `lux on`, `lux off`, `cycle` and several `HH:MM` values.
+8. Cover and illuminate the VEML7700; verify smooth brightness changes.
+9. Verify OFF, MAX, automatic/manual control and saved lux calibration.
+10. Test potentiometer endpoints and confirm zero forces the display off.
+11. Disconnect/reconnect Wi-Fi and verify services recover.
+12. Run an extended soak test and inspect scheduler exception counters.
 
 ## License
 
-This repository includes an MIT license.
+The repository includes an MIT licence.
