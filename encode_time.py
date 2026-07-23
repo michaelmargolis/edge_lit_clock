@@ -29,7 +29,7 @@ def encode_time(timestr):
 
         return tuple(out)
 
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, KeyError):
         raise ValueError(
             "invalid time format '{}', expected H:MM or HH:MM".format(timestr)
         )

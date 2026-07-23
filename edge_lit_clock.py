@@ -249,7 +249,15 @@ def main():
     driver.set_status("not connected")
     driver.display_time("0:00")
 
-    driver.set_status("not synced")
+    if net.connect_wifi(timeout_s=15):
+        driver.set_status("not synced")
+
+        net.start_server()
+        web.start_server()
+    else:
+        print("Initial Wi-Fi connection failed")
+        driver.set_status("not connected")
+    
     net.start_server()
     web.start_server()
 

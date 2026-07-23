@@ -75,6 +75,76 @@ class ClockNetwork:
             self._record_error("wifi", "Wi-Fi connect failed: {}".format(e))
             return False
 
+    def connect_wifi_verbose(self, timeout_s=15):
+        try:
+            self.wlan.active(True)
+
+            if not self.wlan.isconnected():
+                print("Connecting to SSID {} ...".format(self.ssid))
+
+                start_ms = time.ticks_ms()
+                last_status = None
+
+                self.wlan.connect(self.ssid, self.password)
+
+                while not self.wlan.isconnected():
+                    now_ms = time.ticks_ms()
+                    elapsed_ms = time.ticks_diff(now_ms, start_ms)
+                    status = self.wlan.status()
+
+                    # Print only when the status changes, so the console
+                    # does not fill with identical messages.
+                    if status != last_status:
+                        print(
+                            "Wi-Fi status {} after {} ms".format(
+                                status,
+                                elapsed_ms,
+                            )
+                        )
+                        last_status = status
+
+                    if elapsed_ms > timeout_s * 1000:
+                        try:
+                            self.wlan.disconnect()
+                        except Exception:
+                            pass
+
+                        raise RuntimeError(
+                            "Wi-Fi connection timed out after {} ms, "
+                            "last status {}".format(
+                                elapsed_ms,
+                                status,
+                            )
+                        )
+
+                    time.sleep_ms(100)
+
+                elapsed_ms = time.ticks_diff(
+                    time.ticks_ms(),
+                    start_ms,
+                )
+
+                print(
+                    "Wi-Fi connected after {} ms".format(
+                        elapsed_ms
+                    )
+                )
+
+            else:
+                print("Wi-Fi was already connected")
+
+            print("IP address:", self.ip_address())
+            print("status =", self.wlan.status())
+
+            return True
+
+        except Exception as e:
+            self._record_error(
+                "wifi",
+                "Wi-Fi connect failed: {}".format(e)
+            )
+        return False
+    
     def ensure_wifi(self, timeout_s=5):
         if self.wlan.isconnected():
             return True
