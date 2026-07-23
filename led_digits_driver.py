@@ -4,6 +4,10 @@ from machine import Pin, SPI, PWM
 from time import sleep_ms
 import time
 
+from encode_time import MINUTES_UNITS, MINUTES_TENS, HOURS_UNITS, HOURS_TENS_MAP
+
+SPARSE_DECADES = True
+
 USE_PIXEL = True
 
 if USE_PIXEL:
@@ -14,7 +18,8 @@ class LedDigitsDriver:
     STATUS_COLORS = {
         "not connected": (255, 0, 0),  # red
         "not synced": (255, 64, 0),   # orange
-        "synced": (0, 0, 255),         # blue 
+        "synced": (0, 0, 255),         # blue
+        "ip_addr": (255,255,255),      # white
     }
 
     def __init__(
@@ -131,6 +136,64 @@ class LedDigitsDriver:
         ok = self.write_leds(leds)
         if ok:
             self.displayed_time = time_string
+
+        return ok
+
+    def display_octet(self, value):
+        """
+        Display an integer from 0 through 255.
+
+        Normal layout:
+            hours units    = hundreds
+            minutes tens   = tens
+            minutes units  = units
+
+        With SPARSE_DECADES enabled, if the tens digit is 6 through 9:
+            hours tens     = hundreds, when hundreds is 1 or 2
+            hours units    = tens
+            minutes tens   = blank
+            minutes units  = units
+
+        This avoids using unavailable digits 6 through 9 in the
+        minutes-tens decade.
+        """
+        if not isinstance(value, int):
+            raise ValueError("octet must be an integer")
+
+        if value < 0 or value > 255:
+            raise ValueError("octet must be from 0 to 255")
+
+        hundreds = value // 100
+        tens = (value // 10) % 10
+        units = value % 10
+
+        leds = []
+
+        if SPARSE_DECADES and tens > 5:
+            # Use hours-tens for the hundreds digit, but do not
+            # display a leading zero.
+            if hundreds in (1, 2):
+                leds.append(HOURS_TENS_MAP[hundreds])
+
+            # Hours-units can display the full 0-9 decade.
+            leds.append(HOURS_UNITS + tens)
+
+            # Leave minutes-tens blank.
+            leds.append(MINUTES_UNITS + units)
+
+        else:
+            # Existing layout.
+            if hundreds:
+                leds.append(HOURS_UNITS + hundreds)
+
+            leds.append(MINUTES_TENS + tens)
+            leds.append(MINUTES_UNITS + units)
+
+        ok = self.write_leds(leds)
+
+        if ok:
+            self.displayed_time = "{:03d}".format(value)
+            self.set_indicator_color(self.STATUS_COLORS["ip_addr"])
         return ok
 
     def clear(self):

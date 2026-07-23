@@ -202,6 +202,35 @@ def cycle_test(driver):
         sleep_ms(CYCLE_OFF_MS)
 
 
+def show_ip_octet(driver, ip_address, duration_ms=2000):
+    """Show the final IPv4 octet for a short time after Wi-Fi connects."""
+    try:
+        parts = ip_address.split(".")
+        if len(parts) != 4:
+            raise ValueError("expected four IPv4 fields")
+
+        octet = int(parts[3])
+        if octet < 0 or octet > 255:
+            raise ValueError("final field outside 0 to 255")
+
+        print(
+            "Displaying IP suffix {:03d} for {} ms".format(
+                octet,
+                duration_ms,
+            )
+        )
+
+        if not driver.display_octet(octet):
+            return False
+
+        sleep_ms(duration_ms)
+        return True
+
+    except (ValueError, IndexError) as e:
+        print("Unable to display IP address '{}': {}".format(ip_address, e))
+        return False
+
+
 def main():
     global fatal_led_on, pot_percent, test_digit_last_ms
 
@@ -223,6 +252,7 @@ def main():
     net = ClockNetwork(
         ssid=wifi_config.ssid,
         password=wifi_config.password,
+        hostname="edge-clock",
         port=2323,
         register_reporter=status.register_reporter,
     )
@@ -251,6 +281,10 @@ def main():
 
     if net.connect_wifi(timeout_s=15):
         driver.set_status("not synced")
+
+        ip = net.ip_address()
+        show_ip_octet(driver, ip, duration_ms=2000)
+        driver.display_time("0:00")
 
         net.start_server()
         web.start_server()

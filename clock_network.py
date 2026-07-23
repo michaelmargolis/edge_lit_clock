@@ -12,13 +12,18 @@ class ClockNetwork:
         password,
         port=2323,
         max_lines=20,
+        hostname="edge-clock",
         register_reporter=None,
     ):
         self.ssid = ssid
         self.password = password
         self.port = port
         self.max_lines = max_lines
+        self.hostname = hostname
 
+        # Set the station hostname before the interface is activated or
+        # connected so it is included in the DHCP request.
+        network.hostname(self.hostname)
         self.wlan = network.WLAN(network.STA_IF)
         self.server_socket = None
         self.client_socket = None
@@ -288,6 +293,7 @@ class ClockNetwork:
         connected = self.wlan.isconnected()
         return [
             " WiFi connected: {}".format(connected),
+            " Hostname: {}".format(self.hostname),
             " Configured SSID: {}".format(self.ssid),
             " IP: {}".format(self.ip_address() if connected else ""),
             " TCP client: {}".format(self.client_socket is not None),
