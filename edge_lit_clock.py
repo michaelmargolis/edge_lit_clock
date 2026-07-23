@@ -1,4 +1,5 @@
-from time import sleep_ms
+# Modified 2026-07-17 18:01:58 UTC: explicit time and leased atomic test_digit TCP commands.
+from time import sleep_ms, ticks_ms, ticks_diff
 from machine import Pin, ADC
 
 from simple_scheduler import SimpleScheduler
@@ -11,7 +12,7 @@ from wifi_setup import WifiSetupPortal
 from time_utils import TimeUtils
 from system_status import SystemStatus
 from web_control import WebControlServer
-from encode_time import MINUTES_UNITS, MINUTES_TENS, HOURS_UNITS, HOURS_TENS
+from encode_time import MINUTES_UNITS, MINUTES_TENS, HOURS_UNITS, HOURS_TENS_MAP
 
 
 POT_PIN = 1
@@ -24,14 +25,17 @@ BRIGHTNESS_MS = 100
 CLOCK_MS = 1000
 STATUS_MS = 1000
 FATAL_FLASH_MS = 500
+TEST_DIGIT_TIMEOUT_MS = 2000
 
 UTC_OFFSET_HOURS = 0
 DST_REGION = "UK"
+SHOW_24HR_TIME = False
 
 status = SystemStatus()
 show_lux = False
 fatal_led_on = False
 pot_percent = 0.0
+test_digit_last_ms = None
 
 
 def make_driver():
@@ -69,13 +73,14 @@ def help_text():
         " lux on enable lux messages",
         " lux off disable lux messages",
         " cycle run digit cycle test",
-        " HH:MM display a test time, e.g. 12:31",
+        " time HH:MM display a test time, e.g. time 12:31",
+        " test_digit D,I display digit D at intensity I, e.g. test_digit 8,38",
     ]
     return "\r\n".join(lines)
 
 
 def process_tcp_command(line, net, driver):
-    global show_lux
+    global show_lux, test_digit_last_ms
 
     line = line.strip()
     if not line:
@@ -102,22 +107,75 @@ def process_tcp_command(line, net, driver):
         net.send("Starting digit cycle")
         cycle_test(driver)
         net.send("Digit cycle complete")
-    else:
+    elif line.startswith("time "):
+        time_string = line[5:].strip()
+        if not time_string:
+            net.send("Invalid time: missing time argument")
+            return
+
         try:
-            if driver.display_time(line):
-                print("Displayed:", line)
-                net.send("Displayed: {}".format(line))
+            if driver.display_time(time_string):
+                test_digit_last_ms = None
+                print("Displayed:", time_string)
+                net.send("Displayed: {}".format(time_string))
             else:
                 net.send("Display write failed")
         except ValueError as e:
             print("Invalid time:", e)
             net.send("Invalid time: {}".format(e))
+    elif line.startswith("test_digit "):
+        arguments = line[11:].strip()
+        parts = arguments.split(",")
+
+        if len(parts) != 2:
+            net.send("Invalid test_digit: expected test_digit D,I")
+            return
+
+        try:
+            digit = int(parts[0].strip())
+            intensity = int(parts[1].strip())
+        except ValueError:
+            net.send("Invalid test_digit: digit and intensity must be integers")
+            return
+
+        if digit < 0 or digit > 9:
+            net.send("Invalid test_digit: digit must be 0 to 9")
+            return
+
+        if intensity < 0 or intensity > 100:
+            net.send("Invalid test_digit: intensity must be 0 to 100")
+            return
+
+        leds = []
+
+        if digit in (1, 2):
+            leds.append(HOURS_TENS_MAP[digit])
+
+        leds.append(HOURS_UNITS + digit)
+
+        if digit <= 5:
+            leds.append(MINUTES_TENS + digit)
+
+        leds.append(MINUTES_UNITS + digit)
+
+        test_digit_last_ms = ticks_ms()
+        brightness_ok = driver.set_brightness(intensity)
+        display_ok = driver.write_leds(tuple(leds))
+
+        if brightness_ok and display_ok:
+            print("Test digit {} at {}%".format(digit, intensity))
+            net.send("Test digit {} at {}%".format(digit, intensity))
+        else:
+            net.send("Test digit write failed")
+    else:
+        net.send("Unknown command: {}".format(line))
 
 
 def app_status_lines():
     return [
         " Pot percent: {:.1f}".format(pot_percent),
         " Lux messages: {}".format(show_lux),
+        " Test digit active: {}".format(test_digit_last_ms is not None),
     ]
 
 
@@ -129,7 +187,7 @@ def cycle_test(driver):
         leds = []
 
         if digit in (1, 2):
-            leds.append(HOURS_TENS + digit)
+            leds.append(HOURS_TENS_MAP[digit])
 
         leds.append(HOURS_UNITS + digit)
 
@@ -145,7 +203,7 @@ def cycle_test(driver):
 
 
 def main():
-    global fatal_led_on, pot_percent
+    global fatal_led_on, pot_percent, test_digit_last_ms
 
     status.register_reporter("Application", app_status_lines)
 
@@ -202,7 +260,8 @@ def main():
     print("Web UI:")
     print("  http://{}/".format(net.ip_address()))
     print("Then type lines such as:")
-    print("  12:31")
+    print("  time 12:31")
+    print("  test_digit 8,38")
     print("Or type 'status' for the status report")
     print("type 'error' for the error report")
     print("type 'help' for more help")
@@ -229,7 +288,12 @@ def main():
             process_tcp_command(net.get_line(), net, driver)
 
     def brightness_task():
-        global pot_percent
+        global pot_percent, test_digit_last_ms
+
+        if test_digit_last_ms is not None:
+            if ticks_diff(ticks_ms(), test_digit_last_ms) <= TEST_DIGIT_TIMEOUT_MS:
+                return
+            test_digit_last_ms = None
 
         adc = pot.read_u16()
         pot_scale = adc / 65535
@@ -240,6 +304,10 @@ def main():
         driver.set_brightness(brightness)
 
     def clock_task():
+        if test_digit_last_ms is not None:
+            if ticks_diff(ticks_ms(), test_digit_last_ms) <= TEST_DIGIT_TIMEOUT_MS:
+                return
+
         if not time_util.has_valid_time():
             if driver.displayed_time != "0:00":
                 driver.display_time("0:00")
@@ -248,6 +316,7 @@ def main():
         snapshot = time_util.get_time_string(
             utc_offset_hours=UTC_OFFSET_HOURS,
             dst_region=DST_REGION,
+            is_24hr = SHOW_24HR_TIME,
         ).split(".")
         display_time = snapshot[0]
 
