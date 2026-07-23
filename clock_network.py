@@ -4,14 +4,12 @@ import network
 import socket
 import time
 
-from secrets import SSID, PASSWORD
-
 
 class ClockNetwork:
     def __init__(
         self,
-        ssid=SSID,
-        password=PASSWORD,
+        ssid,
+        password,
         port=2323,
         max_lines=20,
         register_reporter=None,
@@ -58,18 +56,21 @@ class ClockNetwork:
             if not self.wlan.isconnected():
                 print("Connecting to SSID {} ...".format(self.ssid))
                 self.wlan.connect(self.ssid, self.password)
-
                 start = time.time()
+
                 while not self.wlan.isconnected():
                     if time.time() - start > timeout_s:
+                        try:
+                            self.wlan.disconnect()
+                        except Exception:
+                            pass
                         raise RuntimeError("Wi-Fi connection timed out")
                     time.sleep(0.25)
 
             print("Wi-Fi connected")
             print("IP address:", self.ip_address())
-            print("status   =", self.wlan.status())
+            print("status =", self.wlan.status())
             return True
-
         except Exception as e:
             self._record_error("wifi", "Wi-Fi connect failed: {}".format(e))
             return False
@@ -103,6 +104,7 @@ class ClockNetwork:
     def update(self):
         if self.server_socket is None:
             return
+
         try:
             self._accept_client()
             self._read_client()
@@ -128,7 +130,7 @@ class ClockNetwork:
         self.rx_buffer = b""
         print("Client connected:", addr)
 
-        if not self.send("Clock input server ready. Send time strings like 12:31"):
+        if not self.send("Clock input server ready.\r\nSend time strings like 12:31"):
             self._close_client()
 
     def _read_client(self):
@@ -154,15 +156,11 @@ class ClockNetwork:
         while b"\n" in self.rx_buffer:
             line, self.rx_buffer = self.rx_buffer.split(b"\n", 1)
             line = line.strip()
-
             if line:
                 try:
-                    text = line.decode()
-                    self._add_line(text)
+                    self._add_line(line.decode())
                 except Exception as e:
-                    self._record_error(
-                        "socket", "Client decode failed: {}".format(e)
-                    )
+                    self._record_error("socket", "Client decode failed: {}".format(e))
 
     def _add_line(self, line):
         self.lines.append(line)
@@ -219,18 +217,19 @@ class ClockNetwork:
     def status_lines(self):
         connected = self.wlan.isconnected()
         return [
-            "  WiFi connected: {}".format(connected),
-            "  IP: {}".format(self.ip_address() if connected else ""),
-            "  TCP client: {}".format(self.client_socket is not None),
-            "  Server active: {}".format(self.server_socket is not None),
+            " WiFi connected: {}".format(connected),
+            " Configured SSID: {}".format(self.ssid),
+            " IP: {}".format(self.ip_address() if connected else ""),
+            " TCP client: {}".format(self.client_socket is not None),
+            " Server active: {}".format(self.server_socket is not None),
         ]
 
     def error_lines(self):
         return [
-            "  WiFi failures: {}".format(self.wifi_failures),
-            "  WiFi last: {}".format(self.wifi_last_msg),
-            "  WiFi last time: @ts:{}".format(self.wifi_last_msg_time),
-            "  Socket failures: {}".format(self.socket_failures),
-            "  Socket last: {}".format(self.socket_last_msg),
-            "  Socket last time: @ts:{}".format(self.socket_last_msg_time),
+            " WiFi failures: {}".format(self.wifi_failures),
+            " WiFi last: {}".format(self.wifi_last_msg),
+            " WiFi last time: @ts:{}".format(self.wifi_last_msg_time),
+            " Socket failures: {}".format(self.socket_failures),
+            " Socket last: {}".format(self.socket_last_msg),
+            " Socket last time: @ts:{}".format(self.socket_last_msg_time),
         ]
