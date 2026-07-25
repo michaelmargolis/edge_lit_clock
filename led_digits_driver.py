@@ -143,8 +143,8 @@ class LedDigitsDriver:
         """
         Display an integer from 0 through 255.
 
-        Normal layout:
-            hours units    = hundreds
+        Normal layout, used when the tens digit is 0 through 5:
+            hours units    = hundreds, including a leading zero
             minutes tens   = tens
             minutes units  = units
 
@@ -154,12 +154,11 @@ class LedDigitsDriver:
             minutes tens   = blank
             minutes units  = units
 
-        This avoids using unavailable digits 6 through 9 in the
-        minutes-tens decade.
+        Values from 060 through 099 therefore use a two-digit sparse
+        display because zero cannot be shown in the hours-tens decade.
         """
         if not isinstance(value, int):
             raise ValueError("octet must be an integer")
-
         if value < 0 or value > 255:
             raise ValueError("octet must be from 0 to 255")
 
@@ -169,28 +168,24 @@ class LedDigitsDriver:
 
         leds = []
 
-        if SPARSE_DECADES and tens > 5:
-            # Use hours-tens for the hundreds digit, but do not
-            # display a leading zero.
-            if hundreds in (1, 2):
-                leds.append(HOURS_TENS_MAP[hundreds])
-
-            # Hours-units can display the full 0-9 decade.
-            leds.append(HOURS_UNITS + tens)
-
-            # Leave minutes-tens blank.
-            leds.append(MINUTES_UNITS + units)
-
-        else:
-            # Existing layout.
-            if hundreds:
-                leds.append(HOURS_UNITS + hundreds)
-
+        if tens <= 5:
+            leds.append(HOURS_UNITS + hundreds)
             leds.append(MINUTES_TENS + tens)
             leds.append(MINUTES_UNITS + units)
 
-        ok = self.write_leds(leds)
+        elif SPARSE_DECADES:
+            if hundreds in (1, 2):
+                leds.append(HOURS_TENS_MAP[hundreds])
 
+            leds.append(HOURS_UNITS + tens)
+            leds.append(MINUTES_UNITS + units)
+
+        else:
+            raise ValueError(
+                "octet {} cannot be rendered with sparse decades".format(value)
+            )
+
+        ok = self.write_leds(leds)
         if ok:
             self.displayed_time = "{:03d}".format(value)
             self.set_indicator_color(self.STATUS_COLORS["ip_addr"])
