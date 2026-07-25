@@ -29,7 +29,7 @@ TEST_DIGIT_TIMEOUT_MS = 2000
 
 UTC_OFFSET_HOURS = 0
 DST_REGION = "UK"
-SHOW_24HR_TIME = False
+SHOW_24HR_TIME = True
 
 status = SystemStatus()
 show_lux = False
@@ -321,7 +321,7 @@ def main():
     def ntp_task():
         if net.wlan.isconnected():
             time_util.resync_time()
-
+        
     def network_task():
         net.update()
         web.update()
@@ -358,9 +358,16 @@ def main():
         snapshot = time_util.get_time_string(
             utc_offset_hours=UTC_OFFSET_HOURS,
             dst_region=DST_REGION,
-            is_24hr = SHOW_24HR_TIME,
-        ).split(".")
-        display_time = snapshot[0]
+            is_24hr=SHOW_24HR_TIME,
+        )
+
+        display_time = snapshot.split(".")[0]
+        hour_text, minute_text = display_time.split(":", 1)
+
+        # The clock has no valid zero panel in the tens-of-hours position.
+        # Convert conventional times such as 00:05 and 09:30 to 0:05 and 9:30.
+        hour_text = str(int(hour_text))
+        display_time = "{}:{}".format(hour_text, minute_text)
 
         if display_time != driver.displayed_time:
             print("updating clock with:", display_time)

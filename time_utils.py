@@ -134,7 +134,9 @@ class TimeUtils:
                 elif hour > 12:
                     hour -= 12
 
-            return "{:02d}:{:02d}.{:02d}".format(hour, minute, second)
+                return "{}:{:02d}.{:02d}".format(hour, minute, second)
+
+            return "{:02d}:{:02d}.{:02d}".format(hour, minute, second)      
 
         except Exception as e:
             self._record_error("Time string failed: {}".format(e))
