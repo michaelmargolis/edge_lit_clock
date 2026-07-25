@@ -67,7 +67,8 @@ def help_text():
         "Commands:",
         " status show status report",
         " error show error report",
-        " errors show error report",
+        " errors show cached scheduler exceptions",
+        " errors clear clear cached scheduler exceptions",
         " help show this help",
         " lux toggle lux messages",
         " lux on enable lux messages",
@@ -79,7 +80,7 @@ def help_text():
     return "\r\n".join(lines)
 
 
-def process_tcp_command(line, net, driver):
+def process_tcp_command(line, net, driver, sched):
     global show_lux, test_digit_last_ms
 
     line = line.strip()
@@ -90,23 +91,37 @@ def process_tcp_command(line, net, driver):
 
     if line == "status":
         net.send(status.as_text())
-    elif line in ("error", "errors"):
+
+    elif line == "error":
         net.send(status.errors_as_text())
+
+    elif line == "errors":
+        net.send(sched.exception_reports_text())
+
+    elif line == "errors clear":
+        count = sched.clear_exception_reports()
+        net.send("Cleared {} cached exception reports".format(count))
+
     elif line == "help":
         net.send(help_text())
+
     elif line == "lux":
         show_lux = not show_lux
         net.send("Lux display: {}".format("on" if show_lux else "off"))
+
     elif line == "lux on":
         show_lux = True
         net.send("Lux display: on")
+
     elif line == "lux off":
         show_lux = False
         net.send("Lux display: off")
+
     elif line == "cycle":
         net.send("Starting digit cycle")
         cycle_test(driver)
         net.send("Digit cycle complete")
+
     elif line.startswith("time "):
         time_string = line[5:].strip()
         if not time_string:
@@ -123,6 +138,7 @@ def process_tcp_command(line, net, driver):
         except ValueError as e:
             print("Invalid time:", e)
             net.send("Invalid time: {}".format(e))
+
     elif line.startswith("test_digit "):
         arguments = line[11:].strip()
         parts = arguments.split(",")
@@ -147,15 +163,11 @@ def process_tcp_command(line, net, driver):
             return
 
         leds = []
-
         if digit in (1, 2):
             leds.append(HOURS_TENS_MAP[digit])
-
         leds.append(HOURS_UNITS + digit)
-
         if digit <= 5:
             leds.append(MINUTES_TENS + digit)
-
         leds.append(MINUTES_UNITS + digit)
 
         test_digit_last_ms = ticks_ms()
@@ -167,6 +179,7 @@ def process_tcp_command(line, net, driver):
             net.send("Test digit {} at {}%".format(digit, intensity))
         else:
             net.send("Test digit write failed")
+
     else:
         net.send("Unknown command: {}".format(line))
 
@@ -256,7 +269,9 @@ def main():
         port=2323,
         register_reporter=status.register_reporter,
     )
+
     ambient_sensor = AmbientLightSensor(register_reporter=status.register_reporter)
+
     web = WebControlServer(
         get_lux=ambient_sensor.get_lux,
         get_current_percent=ambient_sensor.get_current_percent,
@@ -269,7 +284,9 @@ def main():
         save_brightness_config=ambient_sensor.save_config,
         register_reporter=status.register_reporter,
     )
+
     time_util = TimeUtils(register_reporter=status.register_reporter)
+
     sched = SimpleScheduler(
         max_exceptions=5,
         register_reporter=status.register_reporter,
@@ -291,10 +308,9 @@ def main():
     else:
         print("Initial Wi-Fi connection failed")
         driver.set_status("not connected")
-    
+
     net.start_server()
     web.start_server()
-
     update_indicator_status(driver, net, time_util, sched)
 
     print("Connect using:")
@@ -315,19 +331,20 @@ def main():
         if net.wlan.isconnected():
             if net.server_socket is None:
                 net.start_server()
+
             if web.server_socket is None:
                 web.start_server()
 
     def ntp_task():
         if net.wlan.isconnected():
             time_util.resync_time()
-        
+
     def network_task():
         net.update()
         web.update()
 
         while net.has_line():
-            process_tcp_command(net.get_line(), net, driver)
+            process_tcp_command(net.get_line(), net, driver, sched)
 
     def brightness_task():
         global pot_percent, test_digit_last_ms
@@ -363,7 +380,6 @@ def main():
 
         display_time = snapshot.split(".")[0]
         hour_text, minute_text = display_time.split(":", 1)
-
         # The clock has no valid zero panel in the tens-of-hours position.
         # Convert conventional times such as 00:05 and 09:30 to 0:05 and 9:30.
         hour_text = str(int(hour_text))
@@ -395,6 +411,7 @@ def main():
             return
 
         fatal_led_on = not fatal_led_on
+
         if fatal_led_on:
             driver.set_indicator_color((255, 0, 0))
             driver.indicator_status = "scheduler fatal"

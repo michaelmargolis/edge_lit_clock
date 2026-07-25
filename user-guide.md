@@ -128,6 +128,27 @@ The clock keeps time in UTC internally and applies the configured local offset a
 
 After power-on, allow a short time for Wi-Fi connection and NTP synchronisation. If an NTP server does not answer the first request, the clock automatically retries. Once valid time has been obtained, a temporary internet outage does not immediately stop the clock because the internal RTC continues running.
 
+## Diagnostic TCP interface
+
+The clock has a line-based diagnostic interface on TCP port `2323`. It is intended for maintenance and troubleshooting on a trusted local network. Commands must be followed by Enter so that a newline is sent.
+
+Connect to the clock's normal IP address with a TCP terminal or netcat-style program, for example:
+
+```text
+nc 192.168.1.160 2323
+```
+
+Use the actual address assigned to your clock. Type `help` to see the available commands. The most useful diagnostic commands are:
+
+| Command | Result |
+|---|---|
+| `status` | Current operating status from all modules |
+| `error` | Current error counters and each module's latest error |
+| `errors` | Up to 10 cached scheduler exception reports, including tracebacks |
+| `errors clear` | Clear the cached scheduler exception reports |
+
+The cached reports are stored only in RAM. They survive while the clock remains powered but are lost on restart. If a fault is intermittent, retrieve `errors` before power-cycling the clock. Clearing the cache does not clear the module error counters shown by `error`.
+
 ## Restarting the clock
 
 For a normal restart, remove power briefly and reconnect it. A full power cycle also resets the Wi-Fi hardware cleanly.

@@ -225,6 +225,8 @@ Tasks must return promptly. Long blocking operations, such as the digit-cycle te
 
 The scheduler records total and consecutive callback exceptions. Repeated failures enter a fatal state; the current behaviour flashes the status indicator red rather than automatically rebooting.
 
+For diagnosis, the scheduler also keeps the most recent exception reports in a RAM-only FIFO cache. The default cache capacity is 10 reports. Each report includes the callback name, a timestamp and the traceback produced by `sys.print_exception()`. When the cache is full, the oldest report is discarded. Cache-writing failures are caught so the diagnostic mechanism cannot stop task rescheduling. The cache is cleared by a hard or soft reset and is never written to flash.
+
 ## Status and error reporting
 
 Modules own their state, counters and latest error details. They register callbacks with `SystemStatus`, which only assembles the reports.
@@ -254,16 +256,21 @@ Commands:
 
 | Command | Action |
 |---|---|
-| `status` | Return the assembled status report |
-| `error` or `errors` | Return the assembled error report |
+| `status` | Return the assembled status report from all registered modules |
+| `error` | Return the assembled current error report from all registered modules |
+| `errors` | Return the scheduler's cached exception reports, oldest first |
+| `errors clear` | Clear the scheduler exception cache and report how many entries were removed |
 | `help` | Show command help |
 | `lux` | Toggle periodic lux messages |
 | `lux on` | Enable periodic lux messages |
 | `lux off` | Disable periodic lux messages |
 | `cycle` | Run the blocking digit-output cycle test |
-| `HH:MM` | Temporarily display a supplied test time, such as `12:31` |
+| `time HH:MM` | Temporarily display a supplied test time, such as `time 12:31` |
+| `test_digit D,I` | Display digit `D` at intensity `I` percent for approximately two seconds, such as `test_digit 8,38` |
 
-The `cycle` command sequentially lights corresponding digit values across the available groups. Minutes tens are tested only for 0-5; hours tens only for 1 and 2.
+`error` and `errors` deliberately provide different information. `error` shows each module's current counters and latest error fields. `errors` shows the full cached scheduler tracebacks retained since startup or the last `errors clear` command. The cache holds up to 10 reports in RAM and is lost when the clock restarts.
+
+The `cycle` command sequentially lights corresponding digit values across the available groups. Minutes tens are tested only for 0-5; hours tens only for 1 and 2. `test_digit` applies the same hardware limits while lighting every group capable of displaying the requested digit.
 
 ## Normal HTTP server
 
@@ -303,7 +310,7 @@ Before installing a release:
 4. Verify connection to the saved network and normal web-page availability.
 5. Test failure with an incorrect password; verify the failed SSID appears on the setup page.
 6. Confirm NTP synchronisation and correct UK DST behaviour around transition dates.
-7. Test `status`, `errors`, `help`, `lux on`, `lux off`, `cycle` and several `HH:MM` values.
+7. Test `status`, `error`, `errors`, `errors clear`, `help`, `lux on`, `lux off`, `cycle`, `time HH:MM` and `test_digit D,I`.
 8. Cover and illuminate the VEML7700; verify smooth brightness changes.
 9. Verify OFF, MAX, automatic/manual control and saved lux calibration.
 10. Test potentiometer endpoints and confirm zero forces the display off.
