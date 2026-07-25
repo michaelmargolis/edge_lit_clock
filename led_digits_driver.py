@@ -204,14 +204,25 @@ class LedDigitsDriver:
 
     def set_brightness(self, percent):
         percent = max(0, min(100, percent))
+
+        # Main digit brightness remains directly proportional.
         duty = int(percent * 65535 / 100)
+
+        # Make the status pixel relatively brighter 
+        if percent < 10:
+            # 0..10% display brightness maps to 0..50% pixel brightness.
+            pixel_percent = percent * 5
+        else:
+            # 10..100% display brightness maps to 50..100% pixel brightness.
+            pixel_percent = 50 + ((percent - 10) * 50 / 90)
 
         try:
             if self.stp_oe_pwm is not None:
                 self.stp_oe_pwm.duty_u16(65535 - duty)
 
             if USE_PIXEL and self.pixel is not None:
-                self.pixel.set_brightness(percent)
+                self.pixel.set_brightness(pixel_percent)
+
             elif self.indicator_pwm is not None:
                 self.indicator_pwm.duty_u16(duty)
 
@@ -219,7 +230,9 @@ class LedDigitsDriver:
             return True
 
         except Exception as e:
-            self._record_error("Brightness update failed: {}".format(e))
+            self._record_error(
+                "Brightness update failed: {}".format(e)
+            )
             return False
 
     def set_indicator_color(self, rgb):
