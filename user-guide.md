@@ -202,3 +202,18 @@ The saved network details are not working. Re-enter the SSID and password carefu
 - The Wi-Fi password is stored locally on the clock in `wifi.txt`.
 - The normal web and diagnostic interfaces are intended for a trusted local network and do not provide internet-grade authentication or encryption.
 - Do not expose the clock's web or TCP ports directly to the public internet.
+
+## Saving brightness settings
+
+The Save button stores all brightness controls in `brightness_config.txt`:
+
+- Ambient sensor or Manual slider mode
+- manual intensity
+- lower lux threshold
+- intensity at the lower threshold
+- upper lux threshold
+- intensity at and above the upper threshold
+
+In automatic mode, light below the lower threshold turns the display off. At the lower threshold the configured lower intensity is used. Between the two lux thresholds the clock adjusts smoothly between the configured lower and upper intensities. At and above the upper threshold the configured upper intensity is used.
+
+Changes take effect immediately, but are retained after a restart only after Save is pressed.

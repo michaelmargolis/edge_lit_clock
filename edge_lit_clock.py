@@ -280,8 +280,12 @@ def main():
         get_brightness_percent=lambda: driver.brightness_percent,
         get_lower_lux=ambient_sensor.get_lower_lux,
         get_upper_lux=ambient_sensor.get_upper_lux,
+        get_lower_percent=ambient_sensor.get_lower_percent,
+        get_upper_percent=ambient_sensor.get_upper_percent,
         set_lux_range=ambient_sensor.set_lux_range,
         save_brightness_config=ambient_sensor.save_config,
+        initial_mode=ambient_sensor.get_saved_mode(),
+        initial_manual_percent=ambient_sensor.get_saved_manual_percent(),
         register_reporter=status.register_reporter,
     )
 

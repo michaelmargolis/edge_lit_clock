@@ -18,8 +18,12 @@ class WebControlServer:
         get_brightness_percent=None,
         get_lower_lux=None,
         get_upper_lux=None,
+        get_lower_percent=None,
+        get_upper_percent=None,
         set_lux_range=None,
         save_brightness_config=None,
+        initial_mode=MODE_AUTO,
+        initial_manual_percent=50,
         register_reporter=None,
     ):
         self.port = port
@@ -30,11 +34,16 @@ class WebControlServer:
         self.get_brightness_percent = get_brightness_percent
         self.get_lower_lux = get_lower_lux
         self.get_upper_lux = get_upper_lux
+        self.get_lower_percent = get_lower_percent
+        self.get_upper_percent = get_upper_percent
         self.set_lux_range = set_lux_range
         self.save_brightness_config = save_brightness_config
 
-        self.mode = self.MODE_AUTO
-        self.manual_percent = 50
+        if initial_mode in (self.MODE_AUTO, self.MODE_MANUAL):
+            self.mode = initial_mode
+        else:
+            self.mode = self.MODE_AUTO
+        self.manual_percent = max(0, min(100, int(initial_manual_percent)))
 
         self.server_socket = None
         self.client_socket = None
@@ -141,11 +150,16 @@ class WebControlServer:
             return "empty"
 
         if path.startswith("/save_brightness"):
+            if "?" in path:
+                self._handle_query(path.split("?", 1)[1])
+
             if self.save_brightness_config is None:
                 self.last_save_ok = False
                 return "fail"
 
-            self.last_save_ok = bool(self.save_brightness_config())
+            self.last_save_ok = bool(
+                self.save_brightness_config(self.mode, self.manual_percent)
+            )
             return "ok" if self.last_save_ok else "fail"
 
         return "page"
@@ -154,6 +168,8 @@ class WebControlServer:
         pairs = query.split("&")
         lower_lux = None
         upper_lux = None
+        lower_percent = None
+        upper_percent = None
 
         for pair in pairs:
             if "=" not in pair:
@@ -179,9 +195,30 @@ class WebControlServer:
                     upper_lux = float(value)
                 except Exception:
                     pass
+            elif key == "lower_percent":
+                try:
+                    lower_percent = float(value)
+                except Exception:
+                    pass
+            elif key == "upper_percent":
+                try:
+                    upper_percent = float(value)
+                except Exception:
+                    pass
 
-        if (lower_lux is not None or upper_lux is not None) and self.set_lux_range is not None:
-            self.set_lux_range(lower_lux=lower_lux, upper_lux=upper_lux)
+        calibration_changed = (
+            lower_lux is not None
+            or upper_lux is not None
+            or lower_percent is not None
+            or upper_percent is not None
+        )
+        if calibration_changed and self.set_lux_range is not None:
+            self.set_lux_range(
+                lower_lux=lower_lux,
+                upper_lux=upper_lux,
+                lower_percent=lower_percent,
+                upper_percent=upper_percent,
+            )
 
     def _safe_value(self, callback, default=0.0):
         if callback is None:
@@ -200,6 +237,8 @@ class WebControlServer:
         brightness = self._safe_value(self.get_brightness_percent)
         lower_lux = self._safe_value(self.get_lower_lux, 2.0)
         upper_lux = self._safe_value(self.get_upper_lux, 150.0)
+        lower_percent = self._safe_value(self.get_lower_percent, 0.0)
+        upper_percent = self._safe_value(self.get_upper_percent, 100.0)
 
         auto_checked = "checked" if self.mode == self.MODE_AUTO else ""
         manual_checked = "checked" if self.mode == self.MODE_MANUAL else ""
@@ -254,14 +293,20 @@ pre {{
 function sendSetting(url) {{
   fetch(url, {{cache: "no-store"}}).catch(function() {{}});
 }}
+function markUnsaved() {{
+  document.getElementById("save_msg").textContent = "Not saved";
+}}
 function setMode(mode) {{
   sendSetting("/set?mode=" + mode);
+  markUnsaved();
 }}
 function updateSlider(value) {{
   document.getElementById("manual_value").textContent = value + "%";
 }}
 function applySlider(value) {{
+  document.querySelector('input[name="mode"][value="manual"]').checked = true;
   sendSetting("/set?mode=manual&value=" + value);
+  markUnsaved();
 }}
 function setManualValue(value) {{
   var slider = document.getElementById("manual_slider");
@@ -269,21 +314,51 @@ function setManualValue(value) {{
   updateSlider(value);
   applySlider(value);
 }}
-function updateLuxLabels() {{
-  var lower = document.getElementById("lower_lux").value;
-  var upper = document.getElementById("upper_lux").value;
-  document.getElementById("lower_lux_value").textContent = Number(lower).toFixed(1);
-  document.getElementById("upper_lux_value").textContent = Number(upper).toFixed(0);
+function updateCalibrationLabels() {{
+  var lowerLux = document.getElementById("lower_lux").value;
+  var upperLux = document.getElementById("upper_lux").value;
+  var lowerPercent = document.getElementById("lower_percent").value;
+  var upperPercent = document.getElementById("upper_percent").value;
+  document.getElementById("lower_lux_value").textContent = Number(lowerLux).toFixed(1);
+  document.getElementById("upper_lux_value").textContent = Number(upperLux).toFixed(0);
+  document.getElementById("lower_percent_value").textContent = Number(lowerPercent).toFixed(0);
+  document.getElementById("upper_percent_value").textContent = Number(upperPercent).toFixed(0);
 }}
-function applyLuxRange() {{
-  updateLuxLabels();
-  var lower = document.getElementById("lower_lux").value;
-  var upper = document.getElementById("upper_lux").value;
-  sendSetting("/cal?lower_lux=" + lower + "&upper_lux=" + upper);
-  document.getElementById("save_msg").textContent = "Not saved";
+function applyCalibration() {{
+  var lowerLux = document.getElementById("lower_lux").value;
+  var upperLux = document.getElementById("upper_lux").value;
+  var lowerPercent = Number(document.getElementById("lower_percent").value);
+  var upperPercent = Number(document.getElementById("upper_percent").value);
+
+  if (lowerPercent > upperPercent) {{
+    upperPercent = lowerPercent;
+    document.getElementById("upper_percent").value = upperPercent;
+  }}
+
+  updateCalibrationLabels();
+  sendSetting(
+    "/cal?lower_lux=" + lowerLux
+    + "&upper_lux=" + upperLux
+    + "&lower_percent=" + lowerPercent
+    + "&upper_percent=" + upperPercent
+  );
+  markUnsaved();
 }}
 function saveBrightnessConfig() {{
-  fetch("/save_brightness", {{cache: "no-store"}})
+  var mode = document.querySelector('input[name="mode"]:checked').value;
+  var manual = document.getElementById("manual_slider").value;
+  var lowerLux = document.getElementById("lower_lux").value;
+  var upperLux = document.getElementById("upper_lux").value;
+  var lowerPercent = document.getElementById("lower_percent").value;
+  var upperPercent = document.getElementById("upper_percent").value;
+  var url = "/save_brightness?mode=" + mode
+    + "&value=" + manual
+    + "&lower_lux=" + lowerLux
+    + "&upper_lux=" + upperLux
+    + "&lower_percent=" + lowerPercent
+    + "&upper_percent=" + upperPercent;
+
+  fetch(url, {{cache: "no-store"}})
     .then(function(response) {{
       document.getElementById("save_msg").textContent = response.ok ? "Saved" : "Save failed";
     }})
@@ -303,7 +378,7 @@ function initPage() {{
   var visible = show === "1";
   document.getElementById("show_status").checked = visible;
   document.getElementById("status_block").style.display = visible ? "block" : "none";
-  updateLuxLabels();
+  updateCalibrationLabels();
 }}
 </script>
 </head>
@@ -333,21 +408,35 @@ Manual intensity:
 </div>
 </form>
 <h2>Ambient calibration</h2>
-<p class="small_text">Lower lux forces brightness to zero. Upper lux gives full ambient brightness.</p>
+<p class="small_text">Ambient below lower lux forces intensity to zero.</p>
 <p>
-Lower lux:
+Lower lux turnoff threshold:
 <span id="lower_lux_value" class="cal_value">{lower_lux:.1f}</span>
 </p>
 <input id="lower_lux" type="range" min="0" max="10" step="0.1" value="{lower_lux:.1f}"
- oninput="updateLuxLabels()"
- onchange="applyLuxRange()">
+ oninput="updateCalibrationLabels()"
+ onchange="applyCalibration()">
 <p>
-Upper lux:
+Intensity at lower threshold:
+<span id="lower_percent_value" class="cal_value">{lower_percent:.0f}</span>%
+</p>
+<input id="lower_percent" type="range" min="0" max="100" step="1"
+ value="{lower_percent:.0f}" oninput="updateCalibrationLabels()"
+ onchange="applyCalibration()">
+<p>
+Upper lux threshold:
 <span id="upper_lux_value" class="cal_value">{upper_lux:.0f}</span>
 </p>
 <input id="upper_lux" type="range" min="20" max="200" step="5" value="{upper_lux:.0f}"
- oninput="updateLuxLabels()"
- onchange="applyLuxRange()">
+ oninput="updateCalibrationLabels()"
+ onchange="applyCalibration()">
+<p>
+Intensity at and above upper threshold:
+<span id="upper_percent_value" class="cal_value">{upper_percent:.0f}</span>%
+</p>
+<input id="upper_percent" type="range" min="0" max="100" step="1"
+ value="{upper_percent:.0f}" oninput="updateCalibrationLabels()"
+ onchange="applyCalibration()">
 <div class="button_row">
 <button type="button" onclick="saveBrightnessConfig()">Save</button>
 </div>
@@ -364,7 +453,9 @@ Mode: {mode}
 Manual setting: {manual}%
 Lux: {lux:.1f}
 Lower lux: {lower_lux:.1f}
+Lower intensity: {lower_percent:.1f}%
 Upper lux: {upper_lux:.1f}
+Upper intensity: {upper_percent:.1f}%
 Ambient current: {current:.1f}%
 Ambient smoothed: {smoothed:.1f}%
 Pot: {pot:.1f}%
@@ -386,14 +477,34 @@ Display brightness: {brightness:.1f}%
             brightness=brightness,
             lower_lux=lower_lux,
             upper_lux=upper_lux,
+            lower_percent=lower_percent,
+            upper_percent=upper_percent,
         )
 
-    def _send_all(self, data):
+    def _send_all(self, data, timeout_ms=2000, chunk_size=512):
+        start_ms = time.ticks_ms()
+
         while data:
-            sent = self.client_socket.send(data)
-            if sent <= 0:
-                raise OSError("socket send failed")
-            data = data[sent:]
+            chunk = data[:chunk_size]
+
+            try:
+                sent = self.client_socket.send(chunk)
+
+                if sent is None:
+                    sent = 0
+
+                if sent > 0:
+                    data = data[sent:]
+                    continue
+
+            except OSError as e:
+                if e.args and e.args[0] not in (11, 35, 116):
+                    raise
+
+            if time.ticks_diff(time.ticks_ms(), start_ms) >= timeout_ms:
+                raise OSError("web response send timed out")
+
+            time.sleep_ms(10)
 
     def _send_no_content(self):
         header = (

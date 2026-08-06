@@ -24,6 +24,8 @@ class AmbientLightSensor:
         i2c=None,
         lower_lux=2.0,
         upper_lux=150.0,
+        lower_percent=0.0,
+        upper_percent=100.0,
         transition_time_s=5.0,
         i2c_id=DEFAULT_I2C_ID,
         sda_pin=DEFAULT_SDA_PIN,
@@ -39,6 +41,10 @@ class AmbientLightSensor:
         self.config_file = config_file
         self.lower_lux = float(lower_lux)
         self.upper_lux = float(upper_lux)
+        self.lower_percent = float(lower_percent)
+        self.upper_percent = float(upper_percent)
+        self.saved_mode = "auto"
+        self.saved_manual_percent = 50
         self.transition_time_s = transition_time_s
 
         self.lux = 0.0
@@ -95,25 +101,51 @@ class AmbientLightSensor:
         raw = self._read_reg16(self.REG_ALS_DATA)
         return raw * self.LUX_PER_COUNT
 
-    def set_lux_range(self, lower_lux=None, upper_lux=None):
+    def set_lux_range(self, lower_lux=None, upper_lux=None,
+                      lower_percent=None, upper_percent=None):
         lower = self.lower_lux if lower_lux is None else float(lower_lux)
         upper = self.upper_lux if upper_lux is None else float(upper_lux)
+        low_pct = self.lower_percent if lower_percent is None else float(lower_percent)
+        high_pct = self.upper_percent if upper_percent is None else float(upper_percent)
 
         lower = max(0.0, min(10.0, lower))
         upper = max(20.0, min(200.0, upper))
+        low_pct = max(0.0, min(100.0, low_pct))
+        high_pct = max(0.0, min(100.0, high_pct))
 
         if upper <= lower:
             upper = lower + 1.0
+        if high_pct < low_pct:
+            high_pct = low_pct
 
         self.lower_lux = lower
         self.upper_lux = upper
-        return self.lower_lux, self.upper_lux
+        self.lower_percent = low_pct
+        self.upper_percent = high_pct
+        return (
+            self.lower_lux,
+            self.upper_lux,
+            self.lower_percent,
+            self.upper_percent,
+        )
 
     def get_lower_lux(self):
         return self.lower_lux
 
     def get_upper_lux(self):
         return self.upper_lux
+
+    def get_lower_percent(self):
+        return self.lower_percent
+
+    def get_upper_percent(self):
+        return self.upper_percent
+
+    def get_saved_mode(self):
+        return self.saved_mode
+
+    def get_saved_manual_percent(self):
+        return self.saved_manual_percent
 
     def load_config(self):
         try:
@@ -129,36 +161,63 @@ class AmbientLightSensor:
             self.set_lux_range(
                 lower_lux=values.get("lower_lux", self.lower_lux),
                 upper_lux=values.get("upper_lux", self.upper_lux),
+                lower_percent=values.get("lower_percent", self.lower_percent),
+                upper_percent=values.get("upper_percent", self.upper_percent),
             )
+
+            mode = values.get("mode", self.saved_mode)
+            if mode in ("auto", "manual"):
+                self.saved_mode = mode
+
+            manual = int(values.get("manual_percent", self.saved_manual_percent))
+            self.saved_manual_percent = max(0, min(100, manual))
         except OSError:
             pass
         except Exception as e:
             self._record_error("Brightness config load failed: {}".format(e))
 
-    def save_config(self):
+    def save_config(self, mode=None, manual_percent=None):
         try:
+            if mode in ("auto", "manual"):
+                self.saved_mode = mode
+            if manual_percent is not None:
+                manual = int(manual_percent)
+                self.saved_manual_percent = max(0, min(100, manual))
+
             with open(self.config_file, "w") as f:
+                f.write("mode={}\n".format(self.saved_mode))
+                f.write("manual_percent={}\n".format(self.saved_manual_percent))
                 f.write("lower_lux={:.1f}\n".format(self.lower_lux))
+                f.write("lower_percent={:.1f}\n".format(self.lower_percent))
                 f.write("upper_lux={:.1f}\n".format(self.upper_lux))
+                f.write("upper_percent={:.1f}\n".format(self.upper_percent))
             return True
         except Exception as e:
             self._record_error("Brightness config save failed: {}".format(e))
             return False
 
     def _lux_to_perceived_percent(self, lux):
-        if lux <= self.lower_lux:
+        if lux < self.lower_lux:
             return 0.0
 
         if lux >= self.upper_lux:
-            return 100.0
+            return self.upper_percent
+
+        if lux == self.lower_lux:
+            return self.lower_percent
 
         if self.lower_lux > 0.0:
-            p = math.log(lux / self.lower_lux) / math.log(self.upper_lux / self.lower_lux)
+            p = math.log(lux / self.lower_lux) / math.log(
+                self.upper_lux / self.lower_lux
+            )
         else:
             span = self.upper_lux - self.lower_lux
             p = math.log1p(9.0 * (lux - self.lower_lux) / span) / math.log1p(9.0)
 
-        return max(0.0, min(100.0, p * 100.0))
+        percent = self.lower_percent + p * (
+            self.upper_percent - self.lower_percent
+        )
+        return max(0.0, min(100.0, percent))
 
     def update(self):
         now_ms = time.ticks_ms()
@@ -209,7 +268,11 @@ class AmbientLightSensor:
             " Available: {}".format(self.available),
             " Lux: {:.1f}".format(self.lux),
             " Lower lux: {:.1f}".format(self.lower_lux),
+            " Lower intensity: {:.1f}%".format(self.lower_percent),
             " Upper lux: {:.1f}".format(self.upper_lux),
+            " Upper intensity: {:.1f}%".format(self.upper_percent),
+            " Saved mode: {}".format(self.saved_mode),
+            " Saved manual: {}%".format(self.saved_manual_percent),
             " Current: {:.1f}".format(self.current_percent),
             " Smoothed: {:.1f}".format(self.smoothed_percent),
         ]

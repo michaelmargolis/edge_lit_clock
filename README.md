@@ -134,7 +134,20 @@ A temporary, one-shot marker used to request AP setup after a hard reset. It may
 
 ### `brightness_config.txt`
 
-Stores the ambient-light calibration used by `AmbientLightSensor`, including the lower and upper lux thresholds. It is written only when the user explicitly saves calibration from the normal web page.
+Example format:
+
+```text
+mode=auto
+manual_percent=50
+lower_lux=0.5
+lower_percent=20.0
+upper_lux=95.0
+upper_percent=100.0
+```
+
+Below `lower_lux`, automatic intensity is forced to zero. At `lower_lux`, it starts at `lower_percent`; between thresholds it follows the existing logarithmic mapping, scaled between the two configured intensity values; at and above `upper_lux`, it is held at `upper_percent`.
+
+Stores the complete brightness setup used by the normal web page and `AmbientLightSensor`. The file contains the selected `auto` or `manual` mode, the manual intensity, lower and upper lux thresholds, and the intensity at each threshold. It is written only when the user presses Save.
 
 ## Timekeeping
 
