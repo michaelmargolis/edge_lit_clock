@@ -8,17 +8,11 @@ try:
 except ImportError:
     import uio as io
 
-try:
-    import uheapq as heapq
-except ImportError:
-    import heapq
-
 
 class SimpleScheduler:
     def __init__(self, max_exceptions=5, on_fatal=None, register_reporter=None,
                  max_error_reports=10):
-        self._heap = []
-        self._seq = 0
+        self._tasks = []
 
         self.max_exceptions = max_exceptions
         self.total_exceptions = 0
@@ -35,8 +29,7 @@ class SimpleScheduler:
             register_reporter("Scheduler", self.status_lines, self.error_lines)
 
     def add(self, run_at_ms, callback):
-        self._seq += 1
-        heapq.heappush(self._heap, (run_at_ms, self._seq, callback))
+        self._tasks.append((run_at_ms, callback))
 
     def add_periodic(self, interval_ms, callback):
         def wrapper():
@@ -50,26 +43,38 @@ class SimpleScheduler:
 
         self.add(time.ticks_add(time.ticks_ms(), interval_ms), wrapper)
 
+    def _next_index(self, now_ms):
+        # Raw tick values cannot be sorted numerically: they wrap at
+        # TICKS_PERIOD. Compare signed ages relative to the same reference.
+        # The largest age is the earliest deadline; equal ages retain FIFO.
+        index = 0
+        oldest_age = time.ticks_diff(now_ms, self._tasks[0][0])
+        for i in range(1, len(self._tasks)):
+            age = time.ticks_diff(now_ms, self._tasks[i][0])
+            if age > oldest_age:
+                index = i
+                oldest_age = age
+        return index
+
     def read(self):
-        if not self._heap:
+        if not self._tasks:
             return None
-        run_at_ms, seq, callback = self._heap[0]
-        return run_at_ms, callback
+        return self._tasks[self._next_index(time.ticks_ms())]
 
     def pop(self):
-        if not self._heap:
+        if not self._tasks:
             return None
-        run_at_ms, seq, callback = heapq.heappop(self._heap)
-        return run_at_ms, callback
+        return self._tasks.pop(self._next_index(time.ticks_ms()))
 
     def run_due(self):
         now_ms = time.ticks_ms()
-        while self._heap:
-            run_at_ms, callback = self.read()
+        while self._tasks:
+            index = self._next_index(now_ms)
+            run_at_ms, callback = self._tasks[index]
             if time.ticks_diff(now_ms, run_at_ms) < 0:
                 break
 
-            self.pop()
+            self._tasks.pop(index)
             self._run_callback(callback)
 
     def _run_callback(self, callback):
@@ -164,7 +169,7 @@ class SimpleScheduler:
 
     def status_lines(self):
         return [
-            "  Queued tasks: {}".format(len(self._heap)),
+            "  Queued tasks: {}".format(len(self._tasks)),
             "  Fatal active: {}".format(self.fatal_active),
             "  Consecutive exceptions: {}".format(self.consecutive_exceptions),
             "  Max consecutive exceptions: {}".format(self.max_exceptions),

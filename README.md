@@ -52,7 +52,7 @@ The code deliberately uses small synchronous modules and a cooperative scheduler
 | `web_control.py` | Normal-operation HTTP server for brightness/status control and ambient calibration |
 | `time_utils.py` | NTP synchronisation, UTC RTC handling, local-time formatting, stale-sync policy and UK/EU DST |
 | `ntptime_debug.py` | Instrumented NTP request implementation used for diagnosis and retries |
-| `simple_scheduler.py` | Heap-based cooperative scheduler, periodic callbacks and exception tracking |
+| `simple_scheduler.py` | Rollover-safe cooperative scheduler, periodic callbacks and exception tracking |
 | `system_status.py` | Aggregates module-owned status and error reports |
 | `pixel.py` | Minimal WS2812/SK6812 helper |
 | `boot.py` | MicroPython boot-time entry support |
@@ -219,7 +219,9 @@ The normal web UI can:
 
 ## Scheduler and task model
 
-`SimpleScheduler` is a small cooperative scheduler based on `uheapq`. The main loop repeatedly runs due callbacks and sleeps briefly.
+`SimpleScheduler` is a small cooperative scheduler using a list of deadlines. The main loop repeatedly runs due callbacks and sleeps briefly. Deadlines are compared with `time.ticks_diff()` relative to the current tick value, rather than sorting raw tick values, so recurring tasks continue across tick-counter rollover (about 12.4 days on standard ESP32-S3 MicroPython builds). Scheduling intervals and lateness must remain within half the tick period, as required by `ticks_diff()`.
+
+The host-side scheduler regression tests use a simulated tick counter; run `python -m unittest discover -s tests -v` from the repository root. They do not require clock hardware. Deploy only `simple_scheduler.py` to an existing clock for this fix; the tests are not firmware files.
 
 Current periodic tasks are:
 
